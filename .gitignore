@@ -1,0 +1,87 @@
+# free signals: https://194-242-56-10.sslip.io/m/gh
+__pycache__/
+*.pyc
+.venv/
+.venv32/
+node_modules/
+uv.lock
+
+# 数据缓存
+data/*.json
+data/*.log
+data/candidate_tracker.py
+data/data_quality.py
+data/shared_cache.py
+data/reports/
+data/ht_trade_log.json
+data/reconciliation_log.json
+data/fast_monitor.log
+data/agent_aggregate.json
+data/agent_comparison.json
+data/pnl_tracker.json
+data/beliefs.json
+data/market_memory.json
+data/live_state.json
+data/risk_budget.json
+data/withdraw_state.json
+data/rolling_stats.json
+data/behavior_journal.json
+data/recovery_state.json
+data/stress_test_report.json
+data/converge_stocks.json
+data/bull_stocks.json
+data/flow_cache.json
+data/strategy_*.md
+data/audit_*.md
+data/rollback.json
+data/agent_*/
+
+# 用户数据
+data/user_*/
+multi_user/
+
+# 配置文件
+config.yaml
+# 环境变量/密钥 (绝不入库明文凭据)
+.env
+
+# 日志
+logs/
+*.log
+
+# 前端构建
+frontend/node_modules/
+frontend/dist/
+
+# 临时/调试文件
+_debug*
+_fix_*.py
+_verify*.py
+fix_*.py
+test_*.txt
+monitor_output.txt
+review_output.txt
+
+# 缓存/数据/会话状态（不同步到远端）
+.hermes/
+.pytest_cache/
+None/
+data/*.db
+data/*.csv
+
+# ⭐ 大型二进制/媒体产物（不入库, 2026-10-06 同步前清理）
+*.pkl
+*.npy
+*.mp4
+*.m4a
+*.wav
+data/*.db-shm
+data/*.db-wal
+data/*.jsonl
+tools/webread/node_modules/
+
+# ⭐ 备份/一次性产物
+_restore/
+*.bak0918
+*.bak0924*
+*.out

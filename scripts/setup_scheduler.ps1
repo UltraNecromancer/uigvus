@@ -1,0 +1,129 @@
+# setup_scheduler.ps1 -- rebuild Aurora / Hunter scheduled tasks  (rewritten 2026-09-27)
+#
+# WHY THIS FILE WAS REWRITTEN
+#   The previous version was overwritten by a git error message (UTF-16 text), so the
+#   scheduled tasks could not be rebuilt by script at all.
+#
+# WHAT IT FIXES
+#   1) Real project path: the old tasks pointed at "d:\Aurora", a Windows JUNCTION to this
+#      repo. It works today, but if the junction ever breaks 12 tasks fail SILENTLY.
+#      This script registers the real path (default: this repo) instead.
+#   2) Quoting bug: task HunterV2_Autostart was registered as
+#         Execute = "D:\Hermes"   Arguments = "Agent CN Desktop\hunter-v2\start_unattended.bat"
+#      i.e. a path containing spaces was split -> Task Scheduler returns 0x80070002
+#      (file not found). That task never ran. Paths are now quoted as a whole.
+#   3) Idempotent: Register-ScheduledTask -Force overwrites existing tasks.
+#
+# USAGE
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup_scheduler.ps1 -WhatIf
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup_scheduler.ps1
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup_scheduler.ps1 -Only AuroraClose,HunterV2_Autostart
+#
+# NOTE: keep this file ASCII-only. PowerShell 5.1 reads BOM-less UTF-8 as ANSI, and CJK
+#       bytes inside comments can swallow quote characters -> "TerminatorExpectedAtEndOfString".
+
+param(
+    [string]$Root       = "D:\Hermes Agent CN Desktop\stock-workflow",
+    [string]$HunterRoot = "D:\Hermes Agent CN Desktop\hunter-v2",
+    [string]$LimitupRoot = "D:\Hermes Agent CN Desktop\limitup-system",
+    [string]$Json       = "",
+    [string[]]$Only     = @(),
+    [switch]$WhatIf
+)
+
+$ErrorActionPreference = 'Stop'
+if (-not $Json) { $Json = Join-Path $PSScriptRoot 'scheduled_tasks.json' }
+if (-not (Test-Path $Json)) { throw "task definition json not found: $Json" }
+
+$defs = Get-Content -Raw -Encoding UTF8 $Json | ConvertFrom-Json
+
+# path fragments that must be rewritten (junction -> real repo)
+$map = @(
+    @{ from = 'd:\Aurora';                                   to = $Root },
+    @{ from = 'D:\Hermes Agent CN Desktop\stock-workflow';    to = $Root },
+    @{ from = 'D:\Hermes Agent CN Desktop\hunter-v2';         to = $HunterRoot },
+    @{ from = 'D:\Hermes Agent CN Desktop\limitup-system';    to = $LimitupRoot }
+)
+
+# broken entries: path split by a space (execute got only the 1st segment)
+$splitFix = @{
+    'D:\Hermes' = (Join-Path $HunterRoot 'start_unattended.bat')
+}
+
+function Rewrite-Path([string]$s) {
+    if ([string]::IsNullOrEmpty($s)) { return $s }
+    foreach ($m in $map) { $s = $s.Replace($m.from, $m.to) }
+    return $s
+}
+
+function LogonType([string]$n) {
+    switch ($n) {
+        '3' { return 'Interactive' }
+        '5' { return 'ServiceAccount' }
+        '4' { return 'Password' }
+        default { return 'Interactive' }
+    }
+}
+
+function RunLevelOf([string]$n) { if ($n -eq '1') { return 'Highest' } else { return 'Limited' } }
+
+$done = @()
+foreach ($d in $defs) {
+    if ($Only.Count -gt 0 -and ($Only -notcontains $d.task_name)) { continue }
+
+    $act = $d.actions[0]
+    $exe = Rewrite-Path ([string]$act.execute)
+    $arg = Rewrite-Path ([string]$act.arguments)
+    $wd  = Rewrite-Path ([string]$act.working_dir)
+
+    if ($splitFix.ContainsKey($exe)) {
+        $exe = $splitFix[$exe]
+        # drop the leftover path fragment that Task Scheduler treated as arguments
+        $arg = ($arg -replace '^[^\\/]*Desktop\\[^\\/]*\\', '').Trim()
+        $arg = ""
+    }
+    if ($exe -match '\s' -and -not $exe.StartsWith('"')) { $exeQuoted = '"' + $exe + '"' } else { $exeQuoted = $exe }
+    if (-not $wd -and $d.task_name -match '^Aurora') { $wd = $Root }
+
+    $trig = @()
+    foreach ($g in $d.triggers) {
+        $start = ([string]$g.start) -replace '\+.*$', ''
+        switch ($g.type) {
+            'Daily'  { $trig += New-ScheduledTaskTrigger -Daily -At ([datetime]$start) }
+            'Weekly' {
+                if ($g.days_of_week -eq '62') { $trig += New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At ([datetime]$start) }
+                else { $trig += New-ScheduledTaskTrigger -Weekly -At ([datetime]$start) }
+            }
+            'Logon'  { $trig += New-ScheduledTaskTrigger -AtLogOn }
+            'Time'   {
+                if ($g.rep_interval) {
+                    $t = New-ScheduledTaskTrigger -Once -At ([datetime]$start) -RepetitionInterval (New-TimeSpan -Minutes 5)
+                    $trig += $t
+                } else {
+                    $trig += New-ScheduledTaskTrigger -Once -At ([datetime]$start)
+                }
+            }
+            default  { $trig += New-ScheduledTaskTrigger -Daily -At ([datetime]$start) }
+        }
+    }
+
+    $principal = New-ScheduledTaskPrincipal -UserId $d.user_id -LogonType (LogonType $d.logon_type) -RunLevel (RunLevelOf $d.run_level)
+    $settings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew
+
+    $line = "{0,-28} exe={1} args={2}" -f $d.task_name, $exeQuoted, $arg
+    if ($WhatIf) {
+        Write-Output "[WHATIF] $line"
+    } else {
+        # -Argument / -WorkingDirectory 不接受空值(ParameterArgumentValidationError), 故按需拼接
+        $spec = @{ Execute = $exeQuoted }
+        if ($arg) { $spec['Argument'] = $arg }
+        if ($wd)  { $spec['WorkingDirectory'] = $wd }
+        $action = New-ScheduledTaskAction @spec
+        Register-ScheduledTask -TaskName $d.task_name -TaskPath $d.task_path -Action $action -Trigger $trig `
+            -Principal $principal -Settings $settings -Force | Out-Null
+        Write-Output "[OK]     $line"
+    }
+    $done += $d.task_name
+}
+Write-Output ("--- {0}: {1} task(s){2}" -f $(if ($WhatIf) { 'DRY-RUN' } else { 'APPLIED' }), $done.Count, $(
+    if ($WhatIf) { ' (nothing changed)' } else { '' }))
